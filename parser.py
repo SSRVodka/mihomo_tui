@@ -24,18 +24,20 @@ import yaml
 class SubscriptionParser:
 
     HEADERS = {
-        "User-Agent": "clash-verge/v1.7.0",
+        "User-Agent": "mihomo",
         "Accept": "application/json,application/x-yaml,text/yaml,text/plain",
     }
 
-    def __init__(self, user_agent: Optional[str] = None):
+    def __init__(self, user_agent: Optional[str] = None, headers: Optional[Dict] = None):
+        self.headers = requests.structures.CaseInsensitiveDict(self.HEADERS)
+        self.headers.update(headers or {})
         if user_agent:
-            self.HEADERS = {**self.HEADERS, "User-Agent": user_agent}
+            self.headers["User-Agent"] = user_agent
 
     # ── Fetch ────────────────────────────────────────────────────────────────
 
     def fetch(self, url: str) -> Tuple[str, Dict]:
-        resp = requests.get(url, headers=self.HEADERS, timeout=20)
+        resp = requests.get(url, headers=self.headers, timeout=20)
         resp.raise_for_status()
         return resp.text, dict(resp.headers)
 

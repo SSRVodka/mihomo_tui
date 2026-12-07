@@ -2,6 +2,8 @@ services:
   metacubexd:
     container_name: metacubexd
     image: ghcr.io/metacubex/metacubexd
+    labels:
+      com.centurylinklabs.watchtower.scope: mihomo
     restart: always
     environment:
       - SAFE_PATHS=/external-ui
@@ -14,6 +16,8 @@ services:
   meta:
     container_name: meta
     image: docker.io/metacubex/mihomo:Alpha
+    labels:
+      com.centurylinklabs.watchtower.scope: mihomo
     restart: always
     pid: host
     ipc: host
@@ -28,6 +32,15 @@ services:
       - extern_ui_data:/external-ui
       - subs_file_dir:/subs
       - /dev/net/tun:/dev/net/tun
+
+  watchtower:
+    image: nickfedor/watchtower:latest
+    restart: unless-stopped
+    labels:
+      com.centurylinklabs.watchtower.scope: mihomo
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    command: ["--scope", "mihomo", "--interval", "259200", "meta", "metacubexd"]
 
 volumes:
   # keep track with config.me.yaml

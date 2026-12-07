@@ -1,7 +1,3 @@
-#!/bin/bash
-# Do NOT source this script
-
-cd $(dirname $(readlink -f $0))
-
-docker compose restart
-
+#!/bin/sh
+# Reload the validated active profile without restarting the dashboard.
+exec python3 "$(dirname "$0")/sub_manager.py" --reload
