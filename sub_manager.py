@@ -257,6 +257,34 @@ class Manager:
         self.subscriptions.pop(index)
         self.save()
 
+    def node_profile(self, sub, nodes):
+        if not nodes:
+            raise ManagerError("Subscription contains no supported nodes")
+        names = [node["name"] for node in nodes]
+        cache = self.cached(sub)
+        if cache.exists():
+            profile = read_profile(cache.read_text())
+            previous = {node["name"] for node in profile.get("proxies", [])}
+            for group in profile.get("proxy-groups", []):
+                if "proxies" not in group:
+                    continue
+                references = group["proxies"]
+                included_all = bool(previous) and previous.issubset(references)
+                references = [
+                    name for name in references if name not in previous or name in names
+                ]
+                if included_all:
+                    references += [name for name in names if name not in references]
+                group["proxies"] = references
+        else:
+            profile = {
+                "mixed-port": 7890,
+                "proxy-groups": [{"name": "Proxy", "type": "select", "proxies": names}],
+                "rules": ["MATCH,Proxy"],
+            }
+        profile["proxies"] = nodes
+        return profile
+
     def download(self, sub):
         headers = requests.structures.CaseInsensitiveDict(self.settings["headers"])
         headers.update(sub.get("headers", {}))
@@ -265,12 +293,14 @@ class Manager:
         try:
             if sub["source"].startswith(("http://", "https://")):
                 result = parser.parse(sub["source"])
-                profile = result["clash_config"]
+                profile, nodes = result["clash_config"], result["proxies"]
             else:
                 source = Path(sub["source"])
                 if not source.is_absolute():
                     source = self.directory / source
-                profile, _ = parser._parse_content(source.read_text())
+                profile, nodes = parser._parse_content(source.read_text())
+            if profile is None:
+                profile = self.node_profile(sub, nodes)
             text = yaml.safe_dump(profile, allow_unicode=True, sort_keys=False)
             compiled = read_profile(text)
             for key in CONTROLLER_KEYS:

@@ -74,8 +74,8 @@ class SubscriptionParser:
             return "yaml"
         if content.strip().startswith("{"):
             return "singbox"
-        first = next((l.strip() for l in content.splitlines() if l.strip()), "")
-        if re.match(r"(ss|ssr|vmess|vless|trojan|hysteria2|hy2|tuic)://", first, re.IGNORECASE):
+        first = next((l.strip() for l in content.splitlines() if l.strip() and not l.lstrip().startswith("#")), "")
+        if re.match(r"[a-z][a-z0-9+.-]*://", first, re.IGNORECASE):
             return "uri_list"
         return "base64"
 
@@ -111,6 +111,8 @@ class SubscriptionParser:
 
         # base64 — decode and recurse once
         decoded = self._b64decode(content)
+        if not decoded.strip() or self._detect_format(decoded) == "base64":
+            raise ValueError("Empty or unsupported subscription format")
         return self._parse_content(decoded)
 
     # ── Base64 ───────────────────────────────────────────────────────────────
@@ -124,6 +126,8 @@ class SubscriptionParser:
     # ── URI dispatch ─────────────────────────────────────────────────────────
 
     def _parse_uri(self, line: str) -> Optional[Dict]:
+        if not line or line.startswith("#"):
+            return None
         scheme = line.split("://")[0].lower() if "://" in line else ""
         try:
             if scheme == "ss":                      return self._parse_ss(line)
@@ -131,11 +135,12 @@ class SubscriptionParser:
             if scheme == "vmess":                   return self._parse_vmess(line)
             if scheme == "vless":                   return self._parse_vless(line)
             if scheme == "trojan":                  return self._parse_trojan(line)
+            if scheme == "anytls":                  return self._parse_anytls(line)
             if scheme in ("hysteria2", "hy2"):      return self._parse_hysteria2(line)
             if scheme == "tuic":                    return self._parse_tuic(line)
-        except Exception as e:
-            print(f"[WARN] {line[:72]}: {e}", file=sys.stderr)
-        return None
+        except (ValueError, KeyError, TypeError, IndexError):
+            raise ValueError("Invalid subscription node") from None
+        raise ValueError("Unsupported subscription node protocol")
 
     # ── Shared parser utilities ───────────────────────────────────────────────
 
@@ -254,6 +259,26 @@ class SubscriptionParser:
             p["network"] = "h2"
             p["h2-opts"] = {"host": [params.get("host", "")], "path": params.get("path", "/")}
         return p
+
+    def _parse_anytls(self, line: str) -> Dict:
+        uri = urllib.parse.urlsplit(line)
+        credentials, separator, _ = uri.netloc.rpartition("@")
+        if not separator or not credentials or not uri.hostname or not uri.port:
+            raise ValueError("Invalid AnyTLS endpoint")
+        params = self._qsl(uri.query)
+        node = {
+            "name": urllib.parse.unquote(uri.fragment).strip() or f"anytls-{uri.hostname}",
+            "type": "anytls", "server": uri.hostname, "port": uri.port,
+            "password": urllib.parse.unquote(credentials), "udp": True,
+            "client-fingerprint": params.get("fp", "chrome"),
+        }
+        if params.get("sni"):
+            node["sni"] = params["sni"]
+        if params.get("insecure", params.get("allowInsecure", "0")).lower() in ("1", "true"):
+            node["skip-cert-verify"] = True
+        if params.get("alpn"):
+            node["alpn"] = params["alpn"].split(",")
+        return node
 
     def _parse_trojan(self, line: str) -> Dict:
         body, name = self._split_name(line[9:])

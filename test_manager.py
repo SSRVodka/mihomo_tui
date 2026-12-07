@@ -1,4 +1,7 @@
 import copy
+import base64
+import io
+from contextlib import redirect_stderr
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
@@ -17,6 +20,7 @@ from sub_manager import (
     parse_headers,
 )
 from manager_ui import draw_list, prompt
+from parser import SubscriptionParser
 
 
 PROFILE = {
@@ -36,7 +40,7 @@ class Handler(BaseHTTPRequestHandler):
         pass
 
     def reply(self, status, data):
-        body = json.dumps(data).encode()
+        body = data.encode() if isinstance(data, str) else json.dumps(data).encode()
         self.send_response(status)
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
@@ -226,6 +230,43 @@ class ManagerTests(unittest.TestCase):
         self.assertEqual(self.manager.active_path.read_text(), self.original)
         self.assertEqual(self.manager.settings["active"], "Legacy")
 
+    def test_anytls_response_download_and_activation(self):
+        sub = self.manager.subscriptions[0]
+        sub["headers"] = {"User-Agent": "mihomo/1.19.34"}
+        uri = (
+            "anytls://fixture-password@example.org:443?insecure=0&sni=example.org#Node"
+        )
+        self.server.profile = base64.b64encode(uri.encode()).decode()
+        self.manager.download(sub)
+        cached = yaml.safe_load(self.manager.cache(sub).read_text())
+        self.assertEqual(cached["proxies"][0]["type"], "anytls")
+        self.assertEqual(cached["proxy-groups"], PROFILE["proxy-groups"])
+        self.assertEqual(cached["rules"], PROFILE["rules"])
+        self.assertEqual(self.server.headers["User-Agent"], "mihomo/1.19.34")
+        self.manager.activate(sub)
+        self.assertEqual(self.server.applied["proxies"][0]["type"], "anytls")
+        self.assertEqual(self.server.selection, "Node")
+        before = self.manager.cache(sub).read_bytes()
+        self.server.profile = uri + "\nanytls://private-secret@host:invalid#Broken"
+        with self.assertRaisesRegex(ValueError, "Invalid subscription node"):
+            self.manager.download(sub)
+        self.assertEqual(self.manager.cache(sub).read_bytes(), before)
+        self.assertEqual(self.server.applied["proxies"][0]["type"], "anytls")
+
+    def test_node_list_reconciles_groups_and_creates_new_profile(self):
+        sub = self.manager.subscriptions[0]
+        nodes = [{**PROFILE["proxies"][0], "name": "Replacement"}]
+        profile = self.manager.node_profile(sub, nodes)
+        self.assertEqual(
+            profile["proxy-groups"][0]["proxies"], ["DIRECT", "Replacement"]
+        )
+        self.assertEqual(profile["rules"], PROFILE["rules"])
+        self.manager.edit_subscription(None, "New", "https://example.org/new")
+        fresh = self.manager.node_profile(self.manager.subscriptions[-1], nodes)
+        self.assertEqual(fresh["proxy-groups"][0]["proxies"], ["Replacement"])
+        self.assertEqual(fresh["rules"], ["MATCH,Proxy"])
+        self.assertEqual(fresh["mixed-port"], 7890)
+
     def test_editing_source_does_not_activate_old_cache(self):
         self.manager.edit_subscription(0, "Legacy", "/tmp/changed-source.yaml")
         self.assertFalse(self.manager.cached(self.manager.subscriptions[0]).exists())
@@ -244,6 +285,50 @@ class ManagerTests(unittest.TestCase):
         ]:
             with self.subTest(value=value), self.assertRaises(ManagerError):
                 parse_headers([value])
+
+
+class ParserTests(unittest.TestCase):
+    def test_plain_and_encoded_anytls_preserve_tls_fields(self):
+        raw = "anytls://p%40ss%3Aword@[2001:db8::1]:8443?insecure=1&sni=tls.example&fp=firefox&alpn=h2%2Chttp%2F1.1#%E6%B5%8B%E8%AF%95"
+        for content in (raw, base64.b64encode(raw.encode()).decode()):
+            with self.subTest(encoded=content != raw):
+                profile, nodes = SubscriptionParser()._parse_content(content)
+                self.assertIsNone(profile)
+                self.assertEqual(
+                    nodes,
+                    [
+                        {
+                            "name": "测试",
+                            "type": "anytls",
+                            "server": "2001:db8::1",
+                            "port": 8443,
+                            "password": "p@ss:word",
+                            "udp": True,
+                            "client-fingerprint": "firefox",
+                            "sni": "tls.example",
+                            "skip-cert-verify": True,
+                            "alpn": ["h2", "http/1.1"],
+                        }
+                    ],
+                )
+        _, nodes = SubscriptionParser()._parse_content(
+            "anytls://test@example.org:443?insecure=0#Secure"
+        )
+        self.assertFalse(nodes[0].get("skip-cert-verify", False))
+        self.assertEqual(nodes[0]["client-fingerprint"], "chrome")
+
+    def test_invalid_subscriptions_fail_without_leaking_credentials(self):
+        for raw in (
+            "",
+            "anytls://private-secret@host:invalid",
+            "unknown://private-secret@host:443",
+        ):
+            output = io.StringIO()
+            with redirect_stderr(output), self.assertRaises(ValueError) as caught:
+                SubscriptionParser()._parse_content(raw)
+            self.assertNotIn(
+                "private-secret", str(caught.exception) + output.getvalue()
+            )
 
 
 class Screen:
