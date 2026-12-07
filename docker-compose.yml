@@ -1,0 +1,57 @@
+services:
+  metacubexd:
+    container_name: metacubexd
+    image: ghcr.io/metacubex/metacubexd
+    restart: always
+    environment:
+      - SAFE_PATHS=/external-ui
+    volumes:
+      - extern_ui_data:/external-ui
+    ports:
+      - '4777:80'
+
+  # optional
+  meta:
+    container_name: meta
+    image: docker.io/metacubex/mihomo:Alpha
+    restart: always
+    pid: host
+    ipc: host
+    network_mode: host
+    cap_add:
+      - ALL
+    environment:
+      - SAFE_PATHS=/cert:/external-ui:/subs
+    volumes:
+      - conf_dir:/root/.config/mihomo
+      - cert_dir:/cert
+      - extern_ui_data:/external-ui
+      - subs_file_dir:/subs
+      - /dev/net/tun:/dev/net/tun
+
+volumes:
+  # keep track with config.me.yaml
+  conf_dir:
+    driver: local
+    driver_opts:
+      type: none
+      device: ./config
+      o: bind
+  cert_dir:
+    driver: local
+    driver_opts:
+      type: none
+      device: ./cert
+      o: bind
+  extern_ui_data:
+    driver: local
+    driver_opts:
+      type: none
+      device: ./external_ui
+      o: bind
+  subs_file_dir:
+    driver: local
+    driver_opts:
+      type: none
+      device: ./subs
+      o: bind

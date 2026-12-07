@@ -1,0 +1,8 @@
+*
+!/.gitignore
+!/docker-compose.yml
+!/parser.py
+!/sub_manager.py
+!/manager_ui.py
+!/refresh_kernel.sh
+!/test_manager.py
