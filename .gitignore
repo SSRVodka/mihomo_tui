@@ -4,5 +4,6 @@
 !/parser.py
 !/sub_manager.py
 !/manager_ui.py
-!/refresh_kernel.sh
+!/*.sh
 !/test_manager.py
+!/LICENSE
