@@ -19,7 +19,7 @@ from sub_manager import (
     error_message,
     parse_headers,
 )
-from manager_ui import draw_list, prompt
+from manager_ui import cells, draw_list, fit, prompt, subscriptions_view
 from parser import SubscriptionParser
 
 
@@ -476,6 +476,7 @@ class Screen:
 
     def addstr(self, y, x, text, *args):
         assert 0 <= y < self.height
+        assert 0 <= x and x + sum(map(cells, text)) < self.width
         self.output.append(text)
 
     def get_wch(self):
@@ -483,6 +484,41 @@ class Screen:
 
 
 class UITests(unittest.TestCase):
+    def test_subscription_layout_on_narrow_and_wide_screens(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = Manager(directory)
+            manager.status = "Controller online: v1.2"
+            manager.edit_subscription(None, "Main", "private-source")
+            manager.edit_subscription(None, "测试" * 24, "second-source")
+            manager.settings["active"] = "Main"
+            atomic_write(manager.cache(manager.subscriptions[0]), "fixture")
+            for height, width in ((9, 35), (18, 80), (30, 140)):
+                with self.subTest(width=width):
+                    screen = Screen(height, width)
+                    self.assertTrue(subscriptions_view(screen, manager, 1, ""))
+                    self.assertIn("Active · Cached", screen.output)
+                    self.assertIn("No cache", screen.output)
+                    self.assertIn("Quit", screen.output)
+                    self.assertNotIn("private-source", " ".join(screen.output))
+
+    def test_empty_list_and_offline_controller(self):
+        with tempfile.TemporaryDirectory() as directory:
+            manager = Manager(directory)
+            manager.status = "Controller unavailable: HTTP 401"
+            screen = Screen(9, 35)
+            subscriptions_view(screen, manager, 0, "")
+            self.assertIn("No subscriptions yet", screen.output)
+            self.assertIn(manager.status, screen.output)
+            self.assertIn("New", screen.output)
+
+    def test_input_clipping_and_masking(self):
+        self.assertEqual(fit("测试abc", 5), "测试…")
+        self.assertEqual(fit("测试abc", 5, tail=True), "试abc")
+        screen = Screen(9, 35, ["p", "w", "\n"])
+        self.assertEqual(prompt(screen, "Secret", secret=True), "pw")
+        self.assertIn("**", screen.output)
+        self.assertNotIn("pw", " ".join(screen.output))
+
     def test_small_screen_scrolling_and_masked_prompt(self):
         screen = Screen(6, 20)
         self.assertFalse(draw_list(screen, "Title", ["row"], 0, "help"))
