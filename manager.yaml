@@ -1,0 +1,30 @@
+# Public defaults for new installations. Keep private settings in config/manager.yaml.
+subscriptions: []
+headers:
+  User-Agent: mihomo
+controller_url: ""
+overrides:
+  # Compose generates a unique secret on first setup. Never commit a real one.
+  external-controller: "127.0.0.1:9090"
+  secret: ""
+  external-controller-cors:
+    allow-origins:
+      - "http://127.0.0.1:4777"
+      - "http://localhost:4777"
+    allow-private-network: true
+
+  # For LAN access, enable allow-lan and set bind-address to the host's LAN IP.
+  allow-lan: false
+  bind-address: "127.0.0.1"
+  port: 7890
+  socks-port: 7891
+  redir-port: 7892
+  mixed-port: 7893
+
+  # Compose serves MetaCubeXD separately on 4777. To also serve /ui/ on
+  # the controller, change external-ui to /external-ui and set the options below.
+  external-ui: ""
+  # external-ui-name: xd
+  # external-ui-url: https://github.com/MetaCubeX/metacubexd/archive/refs/heads/gh-pages.zip
+active: ""
+last_apply: "Waiting for the first subscription"

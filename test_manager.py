@@ -101,6 +101,85 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, {})
 
 
+class BootstrapTests(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.directory = Path(temp.name)
+
+    def test_template_bootstrap_and_repeat_start(self):
+        manager = Manager(self.directory)
+        overrides = manager.settings["overrides"]
+        self.assertFalse(overrides["allow-lan"])
+        self.assertEqual(overrides["external-controller"], "127.0.0.1:9090")
+        self.assertTrue(overrides["secret"])
+        other = Manager(self.directory / "other")
+        self.assertNotEqual(overrides["secret"], other.settings["overrides"]["secret"])
+        with patch("sub_manager.subprocess.run") as kernel:
+            kernel.return_value.returncode = 0
+            manager.initialize()
+            self.assertEqual(kernel.call_args.args[0][0], "/mihomo")
+            profile = yaml.safe_load(manager.active_path.read_text())
+            self.assertEqual(profile["rules"], ["MATCH,REJECT"])
+            for key, value in overrides.items():
+                self.assertEqual(profile[key], value)
+            self.assertEqual(
+                manager.local_profile(manager.active_path.read_text()), profile
+            )
+            before = [p.read_bytes() for p in (manager.path, manager.active_path)]
+            Manager(self.directory).initialize()
+            kernel.assert_called_once()
+            self.assertEqual(
+                before, [p.read_bytes() for p in (manager.path, manager.active_path)]
+            )
+            for path in (manager.path, manager.active_path):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_custom_manager_without_snapshot(self):
+        template = Path(__file__).with_name("manager.yaml")
+        settings = yaml.safe_load(template.read_text())
+        settings["overrides"].update(
+            {"allow-lan": True, "bind-address": "192.0.2.1", **LOCAL_UI}
+        )
+        atomic_write(self.directory / "manager.yaml", yaml.safe_dump(settings))
+        manager = Manager(self.directory)
+        with patch.object(manager, "validate"):
+            manager.initialize()
+        active = yaml.safe_load(manager.active_path.read_text())
+        self.assertTrue(active["secret"])
+        for key, value in manager.settings["overrides"].items():
+            self.assertEqual(active[key], value)
+
+    def test_rejected_bootstrap_leaves_no_snapshot(self):
+        manager = Manager(self.directory)
+        with patch("sub_manager.subprocess.run") as kernel:
+            kernel.return_value.returncode = 1
+            with self.assertRaises(ManagerError):
+                manager.initialize()
+        self.assertFalse(manager.active_path.exists())
+        self.assertFalse((self.directory / ".candidate.yaml").exists())
+
+    def test_older_manager_without_listener_uses_template(self):
+        settings = Manager.defaults()
+        settings["overrides"] = {"mixed-port": 8888}
+        atomic_write(self.directory / "manager.yaml", yaml.safe_dump(settings))
+        manager = Manager(self.directory)
+        with patch.object(manager, "validate"):
+            manager.initialize()
+        active = yaml.safe_load(manager.active_path.read_text())
+        self.assertEqual(active["external-controller"], "127.0.0.1:9090")
+        self.assertEqual(active["mixed-port"], 8888)
+
+    def test_existing_profile_is_preserved(self):
+        path = self.directory / "config.yaml"
+        original = yaml.safe_dump({**PROFILE, **LOCAL_UI, "mixed-port": 8111})
+        atomic_write(path, original)
+        manager = Manager(self.directory)
+        manager.initialize()
+        self.assertEqual(path.read_text(), original)
+        self.assertEqual(manager.settings["overrides"], LOCAL_UI)
+
+
 class ManagerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

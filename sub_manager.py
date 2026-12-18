@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import os
 import re
+import secrets
 from pathlib import Path
 import subprocess
 import tempfile
@@ -160,21 +161,19 @@ class Manager:
         self.path = self.directory / "manager.yaml"
         self.active_path = self.directory / "config.yaml"
         self.cli_headers = headers or {}
+        has_profile = self.active_path.exists()
         if self.path.exists():
+            needs_save = False
             self.settings = yaml.safe_load(self.path.read_text())
             # Older manager.yaml files did not import dashboard settings.
             overrides = self.settings["overrides"]
-            if self.active_path.exists() and not all(k in overrides for k in UI_KEYS):
+            if has_profile and not all(k in overrides for k in UI_KEYS):
                 current = yaml.safe_load(self.active_path.read_text()) or {}
                 for key in UI_KEYS:
                     if key in current:
                         overrides.setdefault(key, current[key])
         else:
-            current = (
-                yaml.safe_load(self.active_path.read_text())
-                if self.active_path.exists()
-                else {}
-            )
+            needs_save = True
             subscriptions = []
             legacy = (
                 Path(subs_file) if subs_file else self.directory / "subscriptions.txt"
@@ -203,16 +202,55 @@ class Manager:
                 for sub in subscriptions:
                     if self.legacy_cache(sub).resolve() == self.active_path.resolve():
                         active = sub["name"]
-            self.settings = {
-                "subscriptions": subscriptions,
-                "headers": {"User-Agent": "mihomo"},
-                "controller_url": "",
-                "overrides": {k: current[k] for k in CONTROLLER_KEYS if k in current},
-                "active": active,
-                "last_apply": "Imported existing configuration",
-            }
+            if has_profile:
+                current = yaml.safe_load(self.active_path.read_text()) or {}
+                self.settings = {
+                    "subscriptions": subscriptions,
+                    "headers": {"User-Agent": "mihomo"},
+                    "controller_url": "",
+                    "overrides": {
+                        k: current[k] for k in CONTROLLER_KEYS if k in current
+                    },
+                    "active": active,
+                    "last_apply": "Imported existing configuration",
+                }
+            else:
+                self.settings = self.defaults()
+                self.settings["subscriptions"].extend(subscriptions)
+        if not has_profile:
+            overrides = self.settings["overrides"]
+            # Older managers could be created with an empty overrides mapping.
+            if "external-controller" not in overrides:
+                overrides = {**self.defaults()["overrides"], **overrides}
+                self.settings["overrides"] = overrides
+                needs_save = True
+            if not overrides.get("secret"):
+                overrides["secret"] = secrets.token_urlsafe(32)
+                needs_save = True
+        if needs_save:
             self.save()
         self.status = "Press r to check the controller"
+
+    @staticmethod
+    def defaults():
+        return yaml.safe_load(Path(__file__).with_name("manager.yaml").read_text())
+
+    def initialize(self):
+        """Create the first boot snapshot before the controller is running."""
+        if self.active_path.exists():
+            return
+        overrides = self.settings["overrides"]
+        endpoint(overrides)
+        # Fail closed until the user activates a subscription. A real node keeps
+        # this snapshot compatible with read_profile() and the normal reload path.
+        profile = {
+            "proxies": [{"name": "No subscription", "type": "reject"}],
+            "rules": ["MATCH,REJECT"],
+            **overrides,
+        }
+        text = yaml.safe_dump(profile, allow_unicode=True, sort_keys=False)
+        self.validate_text(text, in_container=True)
+        atomic_write(self.active_path, text)
 
     @property
     def subscriptions(self):
@@ -347,9 +385,11 @@ class Manager:
             self.status = "Controller unavailable: " + error_message(exc)
         return self.status
 
-    def validate(self, path):
-        result = subprocess.run(
-            [
+    def validate(self, path, *, in_container=False):
+        if in_container:
+            command = ["/mihomo", "-d", str(self.directory), "-t", "-f", str(path)]
+        else:
+            command = [
                 "docker",
                 "exec",
                 "meta",
@@ -357,20 +397,18 @@ class Manager:
                 "-t",
                 "-f",
                 "/root/.config/mihomo/" + path.name,
-            ],
-            capture_output=True,
-            timeout=45,
-        )
+            ]
+        result = subprocess.run(command, capture_output=True, timeout=45)
         if result.returncode:
             raise ManagerError(
                 "Kernel rejected the profile; active configuration unchanged"
             )
 
-    def validate_text(self, text):
+    def validate_text(self, text, *, in_container=False):
         path = self.directory / ".candidate.yaml"
         atomic_write(path, text)
         try:
-            self.validate(path)
+            self.validate(path, in_container=in_container)
         finally:
             path.unlink(missing_ok=True)
 
@@ -435,6 +473,9 @@ def manager_lock(directory):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument(
+        "--init", action="store_true", help="Prepare the first snapshot inside Compose"
+    )
     ap.add_argument("--config-dir", type=Path, default=Path(__file__).parent / "config")
     ap.add_argument(
         "--subs-file",
@@ -461,9 +502,17 @@ def main():
                 [f"{k}: {v}" for k, v in headers.items()]
                 + ["User-Agent: " + args.user_agent]
             )
+        if args.init and os.geteuid() == 0:
+            # Match the bind mount owner so the host TUI can read mode-0600 files.
+            owner = args.config_dir.stat()
+            os.setgroups([])
+            os.setgid(owner.st_gid)
+            os.setuid(owner.st_uid)
         with manager_lock(args.config_dir):
             manager = Manager(args.config_dir, args.subs_file, headers)
-            if args.reload:
+            if args.init:
+                manager.initialize()
+            elif args.reload:
                 print(manager.activate())
             elif args.status:
                 print("Active subscription:", manager.settings["active"] or "none")

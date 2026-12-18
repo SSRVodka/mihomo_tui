@@ -7,3 +7,9 @@
 !/*.sh
 !/test_manager.py
 !/LICENSE
+!/manager.yaml
+!/config/
+!/config/.gitkeep
+!/docker/
+!/docker/Dockerfile
+!/README.md
