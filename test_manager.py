@@ -33,6 +33,11 @@ PROFILE = {
     "rules": ["MATCH,Proxy"],
     "mode": "rule",
 }
+LOCAL_UI = {
+    "external-ui": "/external-ui",
+    "external-ui-name": "xd",
+    "external-ui-url": "https://example.org/dashboard.zip",
+}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -201,6 +206,51 @@ class ManagerTests(unittest.TestCase):
         atomic_write(self.manager.cache(sub), "invalid later download")
         self.assertEqual(yaml.safe_load(self.manager.active_path.read_text()), active)
         self.assertEqual((self.directory / "last-good.yaml").read_text(), self.original)
+
+    def test_first_import_keeps_ui_when_subscription_omits_it(self):
+        directory = self.directory / "first"
+        active = {**yaml.safe_load(self.original), **LOCAL_UI}
+        atomic_write(directory / "config.yaml", yaml.safe_dump(active))
+        manager = Manager(directory)
+        sub = {"name": "New", "source": "new.yaml"}
+        atomic_write(manager.cache(sub), yaml.safe_dump(PROFILE))
+        with patch.object(manager, "validate"):
+            manager.activate(sub)
+        saved = Manager(directory).settings["overrides"]
+        for key, value in LOCAL_UI.items():
+            self.assertEqual(saved.get(key), value)
+            self.assertEqual(self.server.applied.get(key), value)
+
+    def test_existing_manager_preserves_ui_and_explicit_overrides(self):
+        active = {**yaml.safe_load(self.original), **LOCAL_UI}
+        atomic_write(self.manager.active_path, yaml.safe_dump(active))
+        self.manager.settings["overrides"]["external-ui-name"] = "custom"
+        self.manager.save()
+        manager = Manager(self.directory)
+        sub = manager.subscriptions[0]
+        incoming = {**PROFILE, **dict.fromkeys(LOCAL_UI, "provider")}
+        self.server.profile = yaml.safe_dump(incoming)
+        expected = {**LOCAL_UI, "external-ui-name": "custom"}
+        validated = []
+        with patch.object(manager, "validate_text", side_effect=validated.append):
+            manager.download(sub)
+            self.assertEqual(yaml.safe_load(manager.cache(sub).read_text()), incoming)
+            manager.activate(sub)
+            manager.activate()
+        self.assertEqual(len(validated), 3)
+        profiles = [yaml.safe_load(text) for text in validated]
+        profiles.append(self.server.applied)
+        profiles.append(yaml.safe_load(manager.active_path.read_text()))
+        for profile in profiles:
+            for key, value in expected.items():
+                self.assertEqual(profile.get(key), value)
+
+    def test_subscription_cannot_enable_an_unconfigured_ui(self):
+        sub = self.manager.subscriptions[0]
+        atomic_write(self.manager.cache(sub), yaml.safe_dump({**PROFILE, **LOCAL_UI}))
+        self.manager.activate(sub)
+        for key in LOCAL_UI:
+            self.assertNotIn(key, self.server.applied)
 
     def test_partial_apply_with_new_secret_rolls_back(self):
         self.manager.settings["overrides"]["secret"] = "new-test-key"

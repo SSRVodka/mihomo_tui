@@ -18,6 +18,7 @@ import requests
 import yaml
 from parser import SubscriptionParser
 
+UI_KEYS = ("external-ui", "external-ui-name", "external-ui-url")
 CONTROLLER_KEYS = (
     "external-controller",
     "external-controller-tls",
@@ -25,6 +26,7 @@ CONTROLLER_KEYS = (
     "external-controller-pipe",
     "external-controller-cors",
     "secret",
+    *UI_KEYS,
 )
 
 
@@ -160,6 +162,13 @@ class Manager:
         self.cli_headers = headers or {}
         if self.path.exists():
             self.settings = yaml.safe_load(self.path.read_text())
+            # Older manager.yaml files did not import dashboard settings.
+            overrides = self.settings["overrides"]
+            if self.active_path.exists() and not all(k in overrides for k in UI_KEYS):
+                current = yaml.safe_load(self.active_path.read_text()) or {}
+                for key in UI_KEYS:
+                    if key in current:
+                        overrides.setdefault(key, current[key])
         else:
             current = (
                 yaml.safe_load(self.active_path.read_text())
@@ -285,6 +294,14 @@ class Manager:
         profile["proxies"] = nodes
         return profile
 
+    def local_profile(self, text):
+        """Use the same local controller and dashboard settings for validation and apply."""
+        profile = read_profile(text)
+        for key in CONTROLLER_KEYS:
+            profile.pop(key, None)
+        profile.update(self.settings["overrides"])
+        return profile
+
     def download(self, sub):
         headers = requests.structures.CaseInsensitiveDict(self.settings["headers"])
         headers.update(sub.get("headers", {}))
@@ -302,10 +319,7 @@ class Manager:
             if profile is None:
                 profile = self.node_profile(sub, nodes)
             text = yaml.safe_dump(profile, allow_unicode=True, sort_keys=False)
-            compiled = read_profile(text)
-            for key in CONTROLLER_KEYS:
-                compiled.pop(key, None)
-            compiled.update(self.settings["overrides"])
+            compiled = self.local_profile(text)
             self.validate_text(yaml.safe_dump(compiled, allow_unicode=True))
             atomic_write(self.cache(sub), text)
             sub["last_download"] = "Downloaded " + datetime.now(timezone.utc).isoformat(
@@ -362,10 +376,7 @@ class Manager:
 
     def activate(self, sub=None):
         old_text = self.active_path.read_text()
-        candidate = read_profile(self.cached(sub).read_text() if sub else old_text)
-        for key in CONTROLLER_KEYS:
-            candidate.pop(key, None)
-        candidate.update(self.settings["overrides"])
+        candidate = self.local_profile(self.cached(sub).read_text() if sub else old_text)
         old_client = self.controller()
         new_client = self.controller(candidate)
         selections = old_client.selections()
